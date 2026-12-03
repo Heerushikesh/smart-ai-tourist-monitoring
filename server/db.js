@@ -14,10 +14,12 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DATA_DIR = path.join(__dirname, 'data');
-export const DB_PATH = path.join(DATA_DIR, 'tourist_safety.db');
+const DEFAULT_DATA_DIR = path.join(__dirname, 'data');
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
+export const DB_PATH =
+  process.env.DB_PATH || path.join(DEFAULT_DATA_DIR, 'tourist_safety.db');
+
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
 export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL;');
