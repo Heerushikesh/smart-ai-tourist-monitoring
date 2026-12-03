@@ -34,6 +34,7 @@ export function AppShell({ children }) {
     activePage,
     setActivePage,
     stats,
+    backendConnected,
     liveMonitoring,
     setLiveMonitoring,
     lastSyncTime,
@@ -144,6 +145,16 @@ export function AppShell({ children }) {
             <p className="mt-2 text-[11px] text-slate-400">
               Sync: <span className="font-mono-tech text-cyan-300">{lastSyncTime.toLocaleTimeString()}</span>
             </p>
+            <div className="mt-2 flex items-center gap-1.5 text-[11px]">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  backendConnected ? 'bg-emerald-400' : 'bg-amber-400'
+                }`}
+              />
+              <span className={backendConnected ? 'text-emerald-300' : 'text-amber-300'}>
+                {backendConnected ? 'SQLite API Connected' : 'Offline Local Mode'}
+              </span>
+            </div>
             <button
               onClick={resetDemoData}
               className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-700/70 bg-slate-800/60 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-cyan-500/40 hover:text-white"

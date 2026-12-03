@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -50,10 +50,30 @@ function CustomTooltip({ active, payload, label }) {
 }
 
 export function AnalyticsReportsPage() {
-  const { stats, alerts, addToast } = useSystem();
+  const { stats, alerts, addToast, backendConnected } = useSystem();
   const [timeframe, setTimeframe] = useState('24h');
+  const [serverDataset, setServerDataset] = useState(null);
 
-  const dataset = ANALYTICS_DATASETS[timeframe];
+  useEffect(() => {
+    if (!backendConnected) return undefined;
+    let cancelled = false;
+    fetch(`/api/analytics?timeframe=${timeframe}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.activityOverTime) {
+          setServerDataset(data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [timeframe, backendConnected]);
+
+  const dataset =
+    backendConnected && serverDataset?.timeframe === timeframe
+      ? serverDataset
+      : ANALYTICS_DATASETS[timeframe];
 
   const safetyDistribution = useMemo(
     () => [

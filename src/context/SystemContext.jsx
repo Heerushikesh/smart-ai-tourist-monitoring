@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   GEOFENCE_ZONES,
   INITIAL_ALERTS,
@@ -25,6 +25,17 @@ function loadPersistedSlice(key, fallback) {
   return fallback;
 }
 
+async function apiRequest(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  if (!res.ok) {
+    throw new Error(`API ${path} failed with ${res.status}`);
+  }
+  return res.json();
+}
+
 export function SystemProvider({ children }) {
   const [tourists, setTourists] = useState(() =>
     loadPersistedSlice('tourists', INITIAL_TOURISTS)
@@ -38,14 +49,45 @@ export function SystemProvider({ children }) {
   const [responders, setResponders] = useState(() =>
     loadPersistedSlice('responders', INITIAL_RESPONDERS)
   );
+  const [zones, setZones] = useState(GEOFENCE_ZONES);
+  const [pois, setPois] = useState(MAP_POIS);
 
+  const [backendConnected, setBackendConnected] = useState(false);
   const [activePage, setActivePage] = useState('landing');
   const [selectedTouristId, setSelectedTouristId] = useState('TR-8402');
   const [liveMonitoring, setLiveMonitoring] = useState(true);
   const [lastSyncTime, setLastSyncTime] = useState(() => new Date());
   const [toasts, setToasts] = useState([]);
 
-  // Persist demo state to localStorage
+  const applyServerState = useCallback((data) => {
+    if (!data) return;
+    if (Array.isArray(data.tourists)) setTourists(data.tourists);
+    if (Array.isArray(data.alerts)) setAlerts(data.alerts);
+    if (Array.isArray(data.incidents)) setIncidents(data.incidents);
+    if (Array.isArray(data.responders)) setResponders(data.responders);
+    if (Array.isArray(data.zones)) setZones(data.zones);
+    if (Array.isArray(data.pois)) setPois(data.pois);
+    setLastSyncTime(new Date());
+  }, []);
+
+  // Hydrate initial state from Express + SQLite backend when available
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest('/api/state')
+      .then((data) => {
+        if (cancelled) return;
+        applyServerState(data);
+        setBackendConnected(true);
+      })
+      .catch(() => {
+        if (!cancelled) setBackendConnected(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [applyServerState]);
+
+  // Persist local cache fallback
   useEffect(() => {
     try {
       localStorage.setItem(
@@ -57,23 +99,36 @@ export function SystemProvider({ children }) {
     }
   }, [tourists, alerts, incidents, responders]);
 
-  const addToast = ({ title, message, type = 'info' }) => {
+  const addToast = useCallback(({ title, message, type = 'info' }) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setToasts((prev) => [{ id, title, message, type }, ...prev].slice(0, 4));
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4800);
-  };
+  }, []);
 
   const dismissToast = (id) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
-  // Simulated real-time telemetry updates
+  // Simulated real-time telemetry updates (backed by SQLite when API is online)
   useEffect(() => {
     if (!liveMonitoring) return undefined;
 
-    const timer = setInterval(() => {
+    const timer = setInterval(async () => {
+      if (backendConnected) {
+        try {
+          const data = await apiRequest('/api/telemetry/tick', { method: 'POST' });
+          if (Array.isArray(data?.tourists)) {
+            setTourists(data.tourists);
+            setLastSyncTime(new Date());
+            return;
+          }
+        } catch {
+          setBackendConnected(false);
+        }
+      }
+
       setLastSyncTime(new Date());
       setTourists((prev) =>
         prev.map((t) => {
@@ -85,7 +140,10 @@ export function SystemProvider({ children }) {
           const hrDelta = Math.round((Math.random() - 0.5) * 4);
           const baseHr =
             t.status === 'Emergency' ? 128 : t.status === 'Warning' ? 96 : 75;
-          const nextHr = Math.max(58, Math.min(155, Math.round((t.heartRate * 0.7 + baseHr * 0.3) + hrDelta)));
+          const nextHr = Math.max(
+            58,
+            Math.min(155, Math.round(t.heartRate * 0.7 + baseHr * 0.3 + hrDelta))
+          );
 
           return {
             ...t,
@@ -101,7 +159,7 @@ export function SystemProvider({ children }) {
     }, 3500);
 
     return () => clearInterval(timer);
-  }, [liveMonitoring]);
+  }, [liveMonitoring, backendConnected]);
 
   const navigateTo = (page, touristId = null) => {
     if (touristId) setSelectedTouristId(touristId);
@@ -109,7 +167,30 @@ export function SystemProvider({ children }) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const updateTouristStatus = (touristId, newStatus, customLocation = null) => {
+  const updateTouristStatus = async (touristId, newStatus, customLocation = null) => {
+    if (backendConnected) {
+      try {
+        const updated = await apiRequest(`/api/tourists/${touristId}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: newStatus, location: customLocation }),
+        });
+        setTourists((prev) => prev.map((t) => (t.id === touristId ? updated : t)));
+        addToast({
+          title: `Status Saved: ${touristId}`,
+          message: `Tourist status updated to ${newStatus} in SQLite.`,
+          type:
+            newStatus === 'Emergency'
+              ? 'danger'
+              : newStatus === 'Warning'
+              ? 'warning'
+              : 'success',
+        });
+        return;
+      } catch {
+        setBackendConnected(false);
+      }
+    }
+
     setTourists((prev) =>
       prev.map((t) =>
         t.id === touristId
@@ -131,14 +212,37 @@ export function SystemProvider({ children }) {
     addToast({
       title: `Status Updated: ${touristId}`,
       message: `Tourist status changed to ${newStatus}.`,
-      type: newStatus === 'Emergency' ? 'danger' : newStatus === 'Warning' ? 'warning' : 'success',
+      type:
+        newStatus === 'Emergency'
+          ? 'danger'
+          : newStatus === 'Warning'
+          ? 'warning'
+          : 'success',
     });
   };
 
-  const addTourist = (form) => {
+  const addTourist = async (form) => {
+    if (backendConnected) {
+      try {
+        const created = await apiRequest('/api/tourists', {
+          method: 'POST',
+          body: JSON.stringify(form),
+        });
+        setTourists((prev) => [created, ...prev]);
+        addToast({
+          title: 'Tourist Registered (SQLite)',
+          message: `${created.name} (${created.id}) saved to database and live on telemetry.`,
+          type: 'success',
+        });
+        return created;
+      } catch {
+        setBackendConnected(false);
+      }
+    }
+
     const nextNum = 8401 + tourists.length + Math.floor(Math.random() * 50);
     const id = `TR-${nextNum}`;
-    const zone = GEOFENCE_ZONES.find((z) => z.id === form.zoneId) || GEOFENCE_ZONES[0];
+    const zone = zones.find((z) => z.id === form.zoneId) || zones[0];
     const newTourist = {
       id,
       name: form.name.trim(),
@@ -177,7 +281,28 @@ export function SystemProvider({ children }) {
     return newTourist;
   };
 
-  const triggerAIScenario = (scenarioType) => {
+  const triggerAIScenario = async (scenarioType) => {
+    if (backendConnected) {
+      try {
+        const result = await apiRequest('/api/alerts/simulate', {
+          method: 'POST',
+          body: JSON.stringify({ scenarioType }),
+        });
+        setAlerts((prev) => [result.alert, ...prev]);
+        setTourists((prev) =>
+          prev.map((t) => (t.id === result.tourist.id ? result.tourist : t))
+        );
+        addToast({
+          title: `AI Alert: ${result.alert.type}`,
+          message: `${result.tourist.name} (${result.tourist.id}) flagged & stored in SQLite.`,
+          type: result.alert.severity === 'Critical' ? 'danger' : 'warning',
+        });
+        return result.alert;
+      } catch {
+        setBackendConnected(false);
+      }
+    }
+
     const safePool = tourists.filter((t) => t.status === 'Safe');
     const target = safePool[Math.floor(Math.random() * safePool.length)] || tourists[0];
     const alertId = `ALT-${Math.floor(9050 + Math.random() * 900)}`;
@@ -284,7 +409,24 @@ export function SystemProvider({ children }) {
     return newAlert;
   };
 
-  const acknowledgeAlert = (alertId) => {
+  const acknowledgeAlert = async (alertId) => {
+    if (backendConnected) {
+      try {
+        const updated = await apiRequest(`/api/alerts/${alertId}/acknowledge`, {
+          method: 'PATCH',
+        });
+        setAlerts((prev) => prev.map((a) => (a.id === alertId ? updated : a)));
+        addToast({
+          title: 'Alert Acknowledged',
+          message: `Operator acknowledged alert ${alertId}.`,
+          type: 'info',
+        });
+        return;
+      } catch {
+        setBackendConnected(false);
+      }
+    }
+
     setAlerts((prev) =>
       prev.map((a) => (a.id === alertId ? { ...a, acknowledged: true } : a))
     );
@@ -295,7 +437,24 @@ export function SystemProvider({ children }) {
     });
   };
 
-  const resolveAlert = (alertId) => {
+  const resolveAlert = async (alertId) => {
+    if (backendConnected) {
+      try {
+        const state = await apiRequest(`/api/alerts/${alertId}/resolve`, {
+          method: 'PATCH',
+        });
+        applyServerState(state);
+        addToast({
+          title: 'Alert Resolved',
+          message: `Incident ${alertId} archived in SQLite history.`,
+          type: 'success',
+        });
+        return;
+      } catch {
+        setBackendConnected(false);
+      }
+    }
+
     const targetAlert = alerts.find((a) => a.id === alertId);
     setAlerts((prev) =>
       prev.map((a) =>
@@ -318,7 +477,25 @@ export function SystemProvider({ children }) {
     });
   };
 
-  const triggerSOS = ({ touristId, emergencyType, notes }) => {
+  const triggerSOS = async ({ touristId, emergencyType, notes }) => {
+    if (backendConnected) {
+      try {
+        const result = await apiRequest('/api/incidents/sos', {
+          method: 'POST',
+          body: JSON.stringify({ touristId, emergencyType, notes }),
+        });
+        applyServerState(result.state);
+        addToast({
+          title: `SOS Activated: ${result.incident.id}`,
+          message: `${result.incident.emergencyType} persisted to SQLite for ${result.incident.touristName}.`,
+          type: 'danger',
+        });
+        return result.incident;
+      } catch {
+        setBackendConnected(false);
+      }
+    }
+
     const tourist = tourists.find((t) => t.id === touristId) || tourists[0];
     const incId = `INC-${Math.floor(505 + Math.random() * 490)}`;
     const nowLabel = new Date().toLocaleTimeString([], {
@@ -384,11 +561,11 @@ export function SystemProvider({ children }) {
     return newIncident;
   };
 
-  const escalateAlertToSOS = (alertId) => {
+  const escalateAlertToSOS = async (alertId) => {
     const alert = alerts.find((a) => a.id === alertId);
     if (!alert) return;
-    acknowledgeAlert(alertId);
-    triggerSOS({
+    await acknowledgeAlert(alertId);
+    await triggerSOS({
       touristId: alert.touristId,
       emergencyType: alert.type,
       notes: alert.description,
@@ -396,7 +573,25 @@ export function SystemProvider({ children }) {
     setActivePage('emergency');
   };
 
-  const assignResponder = (incidentId, responderId) => {
+  const assignResponder = async (incidentId, responderId) => {
+    if (backendConnected) {
+      try {
+        const result = await apiRequest(`/api/incidents/${incidentId}/assign`, {
+          method: 'POST',
+          body: JSON.stringify({ responderId }),
+        });
+        applyServerState(result.state);
+        addToast({
+          title: 'Responder Dispatched',
+          message: `${result.unit.name} assigned to ${incidentId} (ETA ${result.unit.eta}).`,
+          type: 'info',
+        });
+        return;
+      } catch {
+        setBackendConnected(false);
+      }
+    }
+
     const unit = responders.find((r) => r.id === responderId);
     if (!unit) return;
 
@@ -428,7 +623,39 @@ export function SystemProvider({ children }) {
     });
   };
 
-  const advanceIncidentStatus = (incidentId, targetStage = null) => {
+  const advanceIncidentStatus = async (incidentId, targetStage = null) => {
+    if (backendConnected) {
+      try {
+        const result = await apiRequest(`/api/incidents/${incidentId}/stage`, {
+          method: 'PATCH',
+          body: JSON.stringify({ stage: targetStage }),
+        });
+        applyServerState(result.state);
+        addToast({
+          title:
+            result.stage === 'Resolved'
+              ? `Incident Resolved: ${incidentId}`
+              : `Response Updated: ${incidentId}`,
+          message:
+            result.stage === 'Resolved'
+              ? 'Tourist marked safe and responder unit released in SQLite.'
+              : `Incident status advanced to "${result.stage}".`,
+          type: result.stage === 'Resolved' ? 'success' : 'info',
+        });
+        return;
+      } catch (err) {
+        if (err.message.includes('409')) {
+          addToast({
+            title: 'No Unit Available',
+            message: 'All responder units are currently dispatched.',
+            type: 'warning',
+          });
+          return;
+        }
+        setBackendConnected(false);
+      }
+    }
+
     const inc = incidents.find((i) => i.id === incidentId);
     if (!inc) return;
 
@@ -492,7 +719,22 @@ export function SystemProvider({ children }) {
     }
   };
 
-  const resetDemoData = () => {
+  const resetDemoData = async () => {
+    if (backendConnected) {
+      try {
+        const state = await apiRequest('/api/reset', { method: 'POST' });
+        applyServerState(state);
+        addToast({
+          title: 'SQLite Database Reset',
+          message: 'All database tables re-seeded to baseline demo scenario.',
+          type: 'info',
+        });
+        return;
+      } catch {
+        setBackendConnected(false);
+      }
+    }
+
     localStorage.removeItem(STORAGE_KEY);
     setTourists(INITIAL_TOURISTS);
     setAlerts(INITIAL_ALERTS);
@@ -516,7 +758,7 @@ export function SystemProvider({ children }) {
     ).length;
 
     return {
-      totalMonitored: 1240 + tourists.length, // Regional mesh + tracked active profiles
+      totalMonitored: 1240 + tourists.length,
       trackedProfiles: tourists.length,
       safeCount,
       safeTotal: 1228 + safeCount,
@@ -534,9 +776,10 @@ export function SystemProvider({ children }) {
     alerts,
     incidents,
     responders,
-    zones: GEOFENCE_ZONES,
-    pois: MAP_POIS,
+    zones,
+    pois,
     stats,
+    backendConnected,
     activePage,
     setActivePage: navigateTo,
     selectedTouristId,

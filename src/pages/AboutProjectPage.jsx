@@ -60,10 +60,11 @@ export function AboutProjectPage() {
   const techStack = [
     'React 19 + Vite',
     'Tailwind CSS v4 Glassmorphism UI',
+    'Node.js + Express REST API',
+    'SQLite (node:sqlite) Database',
     'Recharts Telemetry Analytics',
     'Lucide Vector Iconography',
-    'Simulated Real-Time GPS & Biometric Stream',
-    'LocalStorage Persistence Layer',
+    'Real-Time GPS & Biometric Stream',
   ];
 
   return (
