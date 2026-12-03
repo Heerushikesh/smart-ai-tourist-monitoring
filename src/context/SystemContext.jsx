@@ -25,17 +25,20 @@ function loadPersistedSlice(key, fallback) {
   return fallback;
 }
 
+const API_BASE_URL = 'https://smart-ai-tourist-monitoring.onrender.com';
+
 async function apiRequest(path, options = {}) {
-  const res = await fetch(path, {
+  const res = await fetch(`${API_BASE_URL}${path}`, {
     headers: { 'Content-Type': 'application/json' },
     ...options,
   });
+
   if (!res.ok) {
     throw new Error(`API ${path} failed with ${res.status}`);
   }
+
   return res.json();
 }
-
 export function SystemProvider({ children }) {
   const [tourists, setTourists] = useState(() =>
     loadPersistedSlice('tourists', INITIAL_TOURISTS)
